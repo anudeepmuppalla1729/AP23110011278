@@ -192,3 +192,102 @@ Yes, but in the right order:
 **Result:** ~50x faster, full failure tracking, no data loss, no blocking.
 
 ---
+
+## Stage 6 — Priority Inbox Implementation
+
+### Scoring Formula
+
+```
+priority_score = (type_weight × 0.6) + (recency_score × 0.4)
+```
+
+| Type | Weight |
+|------|--------|
+| Placement | 3 |
+| Result | 2 |
+| Event | 1 |
+
+```
+recency_score = 10 / (hours_since_created + 1)
+```
+
+A brand-new notification scores 10 on recency, decaying over time. A fresh Event can outrank an old Placement — recency matters.
+
+### Implementation
+
+Fetches from `GET http://20.207.122.201/evaluation-service/notifications` with Bearer token, scores each notification, sorts descending, returns top N.
+
+```javascript
+const axios = require("axios");
+const { log } = require("../logging_middleware/logger");
+const { getAuthHeaders } = require("../logging_middleware/auth");
+
+const logger = {
+  info: (msg) => log("backend", "info", "service", msg),
+  error: (msg) => log("backend", "error", "service", msg),
+};
+
+const API_URL = "http://20.207.122.201/evaluation-service/notifications";
+const TYPE_WEIGHT = { Placement: 3, Result: 2, Event: 1 };
+
+function priorityScore(notification) {
+  const typeWeight = TYPE_WEIGHT[notification.Type] || 1;
+  const hoursAgo = (Date.now() - new Date(notification.Timestamp).getTime()) / 3600000;
+  const recencyScore = 10 / (hoursAgo + 1);
+  return typeWeight * 0.6 + recencyScore * 0.4;
+}
+
+async function getTopNNotifications(n) {
+  logger.info("Fetching notifs for priority inbox");
+
+  const headers = await getAuthHeaders();
+  const res = await axios.get(API_URL, { headers });
+  const notifications = res.data.notifications;
+  logger.info("Fetched " + notifications.length + " notifs");
+
+  const scored = notifications
+    .map((notif) => ({ ...notif, _score: priorityScore(notif) }))
+    .sort((a, b) => b._score - a._score)
+    .slice(0, n);
+
+  logger.info("Top " + n + " priority computed");
+  scored.forEach((n, i) => {
+    logger.info("#" + (i + 1) + " " + n.Type + " s=" + n._score.toFixed(2));
+  });
+
+  return scored;
+}
+
+const N = parseInt(process.argv[2], 10) || 10;
+
+getTopNNotifications(N)
+  .then((results) => {
+    console.log("\nTop " + N + " Priority Notifications\n");
+    results.forEach((n, i) => {
+      const rank = String(i + 1).padStart(2, " ");
+      console.log(rank + ". [" + n.Type + "] " + n.Message);
+      console.log("    Score: " + n._score.toFixed(4) + " | " + n.Timestamp);
+      console.log("");
+    });
+    console.log("Scoring: type*0.6 + recency*0.4");
+  })
+  .catch((err) => {
+    logger.error("Priority inbox failed: " + err.message);
+    console.error("Failed:", err.message);
+    process.exit(1);
+  });
+```
+
+### Maintaining Top N Efficiently as New Notifications Arrive
+
+Re-sorting the full list on every new notification is O(n log n) — wasteful at scale.
+
+**Better approach: Min-heap of size N**
+- For each new notification, compute its score
+- If heap size < N → push directly
+- If score > heap minimum → pop minimum, push new notification
+- Otherwise → discard (doesn't make top N)
+
+This is O(log N) per notification — effectively O(1) since N is fixed (10, 15, 20 etc).
+
+Since recency decays over time, re-score and rebuild the heap every 5 minutes via a `setInterval` to keep rankings fresh even without new arrivals.
