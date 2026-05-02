@@ -157,3 +157,38 @@ Cache unread count per student in Redis with 30s TTL. Invalidate on new notifica
 Use cursor pagination for the notification list + Redis cache for unread count. SSE from Stage 1 handles real-time — no polling needed.
 
 ---
+
+## Stage 5 — Reliable Bulk Notification Sending
+
+### Original pseudocode problems
+```
+for student_id in student_ids:
+  send_email(student_id, message)
+  save_to_db(student_id, message)
+  push_to_app(student_id, message)
+```
+
+1. **Sequential** — 50,000 students × 100ms = 83 minutes. Way too slow.
+2. **No retry** — email failure at student 200 leaves 49,800 unnotified with no recovery.
+3. **No atomicity** — email fails → DB save never happens → notification lost with no record.
+4. **No failure tracking** — no way to know which students were missed.
+5. **Blocking** — synchronous operations block the event loop for the entire run.
+
+### Should DB save and email happen together?
+Yes, but in the right order:
+1. **Save to DB first** (status = `pending`) — never lose the intent to notify
+2. **Queue email job** via BullMQ — async, parallel, with automatic retry
+3. **Update DB to `sent`** after success
+4. **Push to app via SSE** after DB save
+
+### Redesigned approach (pseudocode)
+- Bulk insert all 50,000 records in a single DB transaction with status `pending`
+- Add all student IDs to a BullMQ job queue
+- 20 parallel workers process jobs — each sends email, pushes to app, updates DB to `sent`
+- Failed jobs automatically retry 3 times with exponential backoff
+- After 3 failures, job goes to dead-letter queue for manual inspection
+- All failures logged with student_id for targeted retry
+
+**Result:** ~50x faster, full failure tracking, no data loss, no blocking.
+
+---
