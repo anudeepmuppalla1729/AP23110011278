@@ -130,3 +130,30 @@ WHERE notification_type = 'Placement'
 ```
 
 ---
+
+## Stage 4 — Pagination & Performance
+
+The DB is getting overwhelmed because all notifications are fetched on every page load with no limit.
+
+### Option 1: Cursor-based pagination (recommended)
+Use the `created_at` of the last seen notification as a cursor instead of OFFSET.
+
+```sql
+SELECT id, type, message, is_read, created_at FROM notifications
+WHERE student_id = $1 AND created_at < $cursor
+ORDER BY created_at DESC LIMIT 20;
+```
+
+**Pros:** O(log n) with index, consistent performance at any scale, stable results with new inserts.
+**Cons:** Can't jump to arbitrary page numbers.
+
+### Option 2: OFFSET-based pagination
+Simple to implement, supports page numbers in UI. But `OFFSET 1000` still scans the first 1000 rows — degrades badly at scale.
+
+### Option 3: Redis cache for unread count
+Cache unread count per student in Redis with 30s TTL. Invalidate on new notification insert. Near-zero DB reads for badge counts across 50,000 students.
+
+### Recommendation
+Use cursor pagination for the notification list + Redis cache for unread count. SSE from Stage 1 handles real-time — no polling needed.
+
+---
