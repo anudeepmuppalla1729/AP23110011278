@@ -89,3 +89,44 @@ db.notifications.find({ student_id: "AP23110011278", is_read: false })
 ```
 
 ---
+
+## Stage 3 — Query Analysis & Optimisation
+
+### Original Query
+```sql
+SELECT * FROM notifications
+WHERE studentID = 1042 AND isRead = false
+ORDER BY createdAt DESC;
+```
+
+### Is it accurate?
+Yes — the logic is correct. It fetches unread notifications for a student ordered newest first.
+
+### Why is it slow?
+1. No index on `(studentID, isRead)` — causes a full scan of 5M rows
+2. No LIMIT — returns all unread rows, potentially thousands
+3. `SELECT *` fetches all columns including large TEXT fields unnecessarily
+4. At 50,000 students all loading on login, this multiplies into catastrophic DB load
+
+### Fixed Query
+```sql
+SELECT id, type, message, is_read, created_at FROM notifications
+WHERE student_id = $1 AND is_read = false
+ORDER BY created_at DESC LIMIT 20;
+```
+
+### Is "add indexes on every column" good advice?
+No. Every index must be updated on every INSERT/UPDATE/DELETE. More indexes = slower writes, more disk usage, more VACUUM overhead, and the query planner can get confused picking the wrong index. Only index columns used in WHERE, ORDER BY, or JOIN.
+
+### Adding notification_type enum + query
+
+```sql
+ALTER TABLE notifications ADD COLUMN notification_type notification_type;
+
+-- Students who got a Placement notification in last 7 days:
+SELECT DISTINCT student_id FROM notifications
+WHERE notification_type = 'Placement'
+  AND created_at >= NOW() - INTERVAL '7 days';
+```
+
+---
