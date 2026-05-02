@@ -1,0 +1,12 @@
+{
+  "name": "vehicle_maintence_scheduler",
+  "version": "1.0.0",
+  "description": "Vehicle maintenance scheduler using 0/1 Knapsack algorithm for optimal task assignment per depot.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "axios": "^1.6.8"
+  }
+}
